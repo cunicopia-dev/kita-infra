@@ -1,0 +1,141 @@
+# kita-infra: SSM bastion pattern. Disposable t4g.nano in a private subnet,
+# no inbound ports (SSM Session Manager only), self-registers its instance ID
+# to an SSM parameter so the tunnel script can find it. ASG min=max=1 keeps
+# exactly one. Pass the VPC stack's outputs as the VpcId / PrivateSubnetId
+# parameters (see ../README.md for the deploy order).
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Lightweight SSM bastion for database tunnel access. Disposable - blow away and redeploy anytime.'
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: APP
+    AllowedPattern: '[a-zA-Z0-9-]+'
+    Description: Prefix for resource names and SSM parameter paths.
+  Environment:
+    Type: String
+    Default: prod
+    AllowedValues:
+      - dev
+      - prod
+    Description: The environment to deploy to.
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: VPC to launch the bastion into (VPCId output of the vpc stack).
+  PrivateSubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Private subnet for the bastion (PrivateSubnet1Id output of the vpc stack).
+
+Resources:
+  BastionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ProjectPrefix}-bastion-role-${Environment}
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: WriteBastionSSMParams
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/bastion/*"
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedEC2InstanceDefaultPolicy
+
+  BastionInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref BastionRole
+
+  BastionSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Bastion - SSM only, no inbound ports needed
+      VpcId: !Ref VpcId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectPrefix}-bastion-sg-${Environment}
+
+  BastionEgressAll:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref BastionSecurityGroup
+      IpProtocol: -1
+      CidrIp: 0.0.0.0/0
+      Description: Outbound for SSM agent and RDS tunnel
+
+  BastionLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub ${ProjectPrefix}-bastion-lt-${Environment}
+      LaunchTemplateData:
+        ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64}}"
+        InstanceType: t4g.nano
+        MetadataOptions:
+          HttpTokens: optional
+          HttpEndpoint: enabled
+        IamInstanceProfile:
+          Name: !Ref BastionInstanceProfile
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            Groups:
+              - !Ref BastionSecurityGroup
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            exec > >(tee -a /var/log/user-data.log | logger -t user-data -s 2>/dev/console) 2>&1
+
+            INSTANCE_ID="$(curl -s http://169.254.169.254/latest/meta-data/instance-id)"
+            REGION="$(curl -s http://169.254.169.254/latest/meta-data/placement/region)"
+
+            if ! command -v aws >/dev/null 2>&1; then
+              dnf install -y awscli || echo "awscli install failed"
+            fi
+
+            # Register instance ID so the tunnel script can find us
+            aws ssm put-parameter \
+              --name "/${ProjectPrefix}/bastion/${Environment}/instance-id" \
+              --value "$INSTANCE_ID" \
+              --type "String" \
+              --overwrite \
+              --region "$REGION" || true
+
+            echo "Bastion ready. Instance: $INSTANCE_ID"
+
+  BastionASG:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      MinSize: 1
+      MaxSize: 1
+      DesiredCapacity: 1
+      VPCZoneIdentifier:
+        - !Ref PrivateSubnetId
+      LaunchTemplate:
+        LaunchTemplateId: !Ref BastionLaunchTemplate
+        Version: !GetAtt BastionLaunchTemplate.LatestVersionNumber
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectPrefix}-bastion-${Environment}
+          PropagateAtLaunch: true
+
+Outputs:
+  BastionASGName:
+    Description: Auto Scaling Group name
+    Value: !Ref BastionASG
+    Export:
+      Name: !Sub ${AWS::StackName}-BastionASGName
+
+  BastionSecurityGroupId:
+    Description: Security Group ID
+    Value: !Ref BastionSecurityGroup
+    Export:
+      Name: !Sub ${AWS::StackName}-BastionSecurityGroupID

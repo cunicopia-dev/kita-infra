@@ -1,0 +1,52 @@
+# kita-infra: generic ECR repository. Deploy this FIRST, push an image, then
+# deploy the workload stack — some runtimes validate the image at create
+# time, so a single stack fails on first deploy with an empty repository.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  ECR repository for a workload container image. Deploy this stack first, push
+  an image, then deploy the workload stack. The split exists because some
+  runtimes validate the image at create time -- a single stack would fail on
+  first deploy with an empty repository.
+
+Parameters:
+  ProjectPrefix:
+    Type: String
+    Default: APP
+    AllowedPattern: '[a-zA-Z0-9-]+'
+    Description: Prefix for the repository name.
+  ProjectName:
+    Type: String
+    Default: myapp
+    Description: Short name for this workload. Must be unique per repository.
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+
+Resources:
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub "${ProjectPrefix}-${ProjectName}-${Environment}"
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: MUTABLE
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{
+            "rulePriority":1,
+            "description":"Keep the 10 most recent images",
+            "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
+            "action":{"type":"expire"}
+          }]}
+      Tags:
+        - { Key: project, Value: !Ref ProjectName }
+        - { Key: env, Value: !Ref Environment }
+        - { Key: component, Value: image }
+
+Outputs:
+  RepositoryUri:
+    Description: Push images here
+    Value: !GetAtt Repository.RepositoryUri
+    Export:
+      Name: !Sub "${AWS::StackName}-RepositoryUri"

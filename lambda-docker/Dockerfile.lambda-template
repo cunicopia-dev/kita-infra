@@ -1,0 +1,28 @@
+# Lambda container-image pattern: ONE Dockerfile serves N Lambda functions.
+# Build with --build-arg FUNCTION_DIR=<name> to select which function directory
+# gets packaged. Convention: backend/lambda/<name>/{lambda_function.py, requirements.txt}
+# plus backend/lambda/common/ shared utilities copied into every image.
+# 20+ services in production used this exact file with only FUNCTION_DIR changed.
+# Generic Lambda container image. Build with:
+#   docker build --build-arg FUNCTION_DIR=<function-name> -f Dockerfile.lambda-template backend/lambda/
+FROM public.ecr.aws/lambda/python:3.14
+
+# Build argument to select which function to package.
+ARG FUNCTION_DIR=my_function
+
+# Copy the chosen function directory into the Lambda task root.
+COPY ${FUNCTION_DIR} ${LAMBDA_TASK_ROOT}
+
+# Copy common utilities (shared across lambdas)
+COPY common/ ${LAMBDA_TASK_ROOT}/common/
+
+# Ensure all files are readable
+RUN chmod -R 755 ${LAMBDA_TASK_ROOT}
+
+# Install dependencies
+RUN if [ -f "${LAMBDA_TASK_ROOT}/requirements.txt" ]; then \
+        pip install --no-cache-dir -r ${LAMBDA_TASK_ROOT}/requirements.txt; \
+    fi
+
+# Set the handler
+CMD [ "lambda_function.lambda_handler" ]

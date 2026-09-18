@@ -1,0 +1,16 @@
+#### Batch-job cron pattern (example) ####
+# Pattern extracted from a production crontab running ~15 data jobs.
+# The shape: one library file sourced per line, one shell function per job,
+# one log file per job. Cron's environment is bare — set SHELL and PATH here.
+
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+
+# Every N minutes: poll for ready work (see ../cron-dispatch/)
+# */5 * * * * cd /path/to/repo && /path/to/repo/scripts/dispatch.sh ready --every 5 >> $HOME/logs/dispatch-ready.log 2>&1 # dispatch-ready-poller:myrepo
+
+# Weekdays: nightly job at 2 AM
+0 2 * * 1-5 . $HOME/job-functions.sh; nightly_job >> $HOME/logs/nightly_job.log 2>&1
+
+# Every 4 hours, weekdays
+0 2-22/4 * * 1-5 . $HOME/job-functions.sh; refresh_job >> $HOME/logs/refresh_job.log 2>&1
