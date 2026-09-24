@@ -8,10 +8,20 @@ database access/backup, batch cron, and an agent-dispatch pattern.
 Everything here is generic framework. No product names, no domain logic, no
 credentials. Bring your own prefix and deploy.
 
-> **Caveat:** the CloudFormation templates have **not** been
-> `validate-template`d (no AWS credentials were in scope when they were
-> generalized). Validate on first deploy:
-> `aws cloudformation validate-template --template-body file://cloudformation/vpc.yaml`
+## Validate
+
+Every CloudFormation template passes `cfn-lint` and
+`aws cloudformation validate-template`. Keep it that way:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install cfn-lint   # once
+scripts/validate.sh          # cfn-lint over every template (offline)
+scripts/validate.sh --aws    # plus validate-template (read-only; needs credentials)
+```
+
+Any cfn-lint error or warning fails the run. `--aws` also prints the
+capabilities each template needs (`bastion.yaml` needs `CAPABILITY_NAMED_IAM`).
+Run it before every deploy and on every template change.
 
 ## Layout
 
@@ -23,6 +33,7 @@ credentials. Bring your own prefix and deploy.
 | `db/` | Self-healing SSM tunnel to RDS, `pg_dump` backup via tunnel, Postgres MCP wiring from SSM |
 | `cron/` | Batch-job cron skeleton: one library file, one function per job, one log per job |
 | `cron-dispatch/` | GitHub-issues-as-work-queue agent dispatcher (`dispatch.sh` + automation library) |
+| `scripts/` | `validate.sh` — cfn-lint (and optionally `validate-template`) over every template |
 
 Each directory has its own README with spin-up instructions.
 
@@ -36,10 +47,11 @@ export KITA_PREFIX=myapp AWS_REGION=us-east-1
 aws cloudformation deploy \
   --stack-name $KITA_PREFIX-vpc \
   --template-file cloudformation/vpc.yaml \
-  --parameter-overrides ProjectPrefix=$KITA_PREFIX \
-  --capabilities CAPABILITY_NAMED_IAM
+  --parameter-overrides ProjectPrefix=$KITA_PREFIX
 
-# 2. Bastion (pass the VPC stack's outputs)
+# 2. Bastion (pass the VPC stack's outputs). The private subnet needs egress
+#    to SSM first: a NAT instance in the DMZ tier routed from
+#    PrivateRouteTableId, or ssm/ssmmessages/ec2messages VPC endpoints.
 VPC_ID=$(aws cloudformation describe-stacks --stack-name $KITA_PREFIX-vpc \
   --query "Stacks[0].Outputs[?OutputKey=='VPCId'].OutputValue" --output text)
 SUBNET_ID=$(aws cloudformation describe-stacks --stack-name $KITA_PREFIX-vpc \
@@ -51,7 +63,8 @@ aws cloudformation deploy \
       VpcId=$VPC_ID PrivateSubnetId=$SUBNET_ID \
   --capabilities CAPABILITY_NAMED_IAM
 
-# 3. Container registry (deploy BEFORE the workload stack)
+# 3. Container registry (deploy BEFORE the workload stack). ECR names are
+#    lowercase, so the prefix here must be lowercase too.
 aws cloudformation deploy \
   --stack-name $KITA_PREFIX-ecr-myapp \
   --template-file cloudformation/ecr-repo.yaml \
@@ -78,26 +91,33 @@ aws cloudformation deploy \
 (`PrivateSubnet1Cidr` … `DMZSubnet2Cidr`) with RFC1918 example defaults.
 Every subnet CIDR must sit inside `VpcCidr`. The DMZ SSH rule resolves the
 office IP from SSM at deploy time:
-`/​<ProjectPrefix>​/networking/office-ip` — create that parameter first.
+`/<ProjectPrefix>/networking/office-ip` — create that parameter first
+(a CIDR, e.g. `203.0.113.7/32`). The DMZ NACL admits all traffic from
+`VpcCidr` so NAT instances there can forward for the private tier. The
+template creates no NAT and no VPC endpoints: private subnets have no
+egress until you add one.
 
 **`cloudformation/bastion.yaml`** — `ProjectPrefix`, `Environment`
 (dev/prod), `VpcId`, `PrivateSubnetId`. The instance self-registers
 `/<prefix>/bastion/<env>/instance-id` in SSM so `db/ssm-db-tunnel.sh` can
 find it. No inbound ports — SSM Session Manager only.
 
-**`cloudformation/ecr-repo.yaml`** — `ProjectPrefix`, `ProjectName`,
-`Environment`. Deploy first, push an image, then deploy the workload.
+**`cloudformation/ecr-repo.yaml`** — `ProjectPrefix` (default `app`),
+`ProjectName`, `Environment`. Both name parts must be lowercase (ECR rule). Deploy first, push an image, then deploy the workload.
 
 **`deploy/` scripts** — `phased-stack-deploy.sh` takes `<dev|prod>
 [category]`; fill the `*_STACKS` arrays with your template names.
-`static-site-deploy.sh` takes `<dev|prod>`; set your bucket names and the
-14-char CloudFront distribution ID. `push-to-ecr.sh` takes the repo name
-from `REPO_NAME`.
+`static-site-deploy.sh` takes `<dev|prod> [--backup]` and reads
+`SITE_BUCKET_<ENV>`, `CLOUDFRONT_DISTRIBUTION_ID_<ENV>` and (with
+`--backup`) `SITE_BACKUP_BUCKET_<ENV>` from the environment; it refuses to
+run, before any AWS call, if one is missing or a placeholder.
+`push-to-ecr.sh` takes the repo name from `REPO_NAME`.
 
 ## Conventions
 
 - `KITA_PREFIX` / `ProjectPrefix` namespace everything: SSM paths, stack
-  names, resource tags, ECR repos. Default `APP` keeps old scripts working.
+  names, resource tags, ECR repos. Default `APP` keeps old scripts working;
+  ECR repository names must be lowercase, so `ecr-repo.yaml` defaults to `app`.
 - Secrets never live in this repo. DB credentials are SSM SecureStrings
   referenced by path; shapes are documented, values are not.
 - `cron-dispatch/` is the agent work-queue pattern (verbatim mechanics):

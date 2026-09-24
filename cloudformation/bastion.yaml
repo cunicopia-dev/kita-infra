@@ -24,7 +24,11 @@ Parameters:
     Description: VPC to launch the bastion into (VPCId output of the vpc stack).
   PrivateSubnetId:
     Type: AWS::EC2::Subnet::Id
-    Description: Private subnet for the bastion (PrivateSubnet1Id output of the vpc stack).
+    Description: >-
+      Private subnet for the bastion (PrivateSubnet1Id output of the vpc stack).
+      It needs outbound HTTPS to the SSM endpoints - a NAT route or the
+      ssm/ssmmessages/ec2messages VPC endpoints. vpc.yaml provides neither.
+      Without one the agent never registers and the tunnel cannot connect.
 
 Resources:
   BastionRole:
@@ -46,9 +50,9 @@ Resources:
               - Effect: Allow
                 Action:
                   - ssm:PutParameter
-                Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/bastion/*"
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${ProjectPrefix}/bastion/*"
       ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/AmazonSSMManagedEC2InstanceDefaultPolicy
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedEC2InstanceDefaultPolicy
 
   BastionInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -81,7 +85,7 @@ Resources:
         ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64}}"
         InstanceType: t4g.nano
         MetadataOptions:
-          HttpTokens: optional
+          HttpTokens: required  # IMDSv2 only; user data fetches a session token
           HttpEndpoint: enabled
         IamInstanceProfile:
           Name: !Ref BastionInstanceProfile
@@ -94,8 +98,12 @@ Resources:
             #!/bin/bash
             exec > >(tee -a /var/log/user-data.log | logger -t user-data -s 2>/dev/console) 2>&1
 
-            INSTANCE_ID="$(curl -s http://169.254.169.254/latest/meta-data/instance-id)"
-            REGION="$(curl -s http://169.254.169.254/latest/meta-data/placement/region)"
+            IMDS_TOKEN="$(curl -s -X PUT http://169.254.169.254/latest/api/token \
+              -H 'X-aws-ec2-metadata-token-ttl-seconds: 300')"
+            INSTANCE_ID="$(curl -s -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+              http://169.254.169.254/latest/meta-data/instance-id)"
+            REGION="$(curl -s -H "X-aws-ec2-metadata-token: $IMDS_TOKEN" \
+              http://169.254.169.254/latest/meta-data/placement/region)"
 
             if ! command -v aws >/dev/null 2>&1; then
               dnf install -y awscli || echo "awscli install failed"

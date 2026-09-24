@@ -2,3 +2,4 @@ backups/
 *.log
 ssm_tunnel.log
 .DS_Store
+.venv/

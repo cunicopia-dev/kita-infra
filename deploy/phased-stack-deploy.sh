@@ -69,6 +69,10 @@ deploy_cf_stack() {  # <name> <template> <env>
     fi
     log "Deploying CloudFormation: $full_stack_name ($template_file)"
     [[ "$DRY_RUN" == true ]] && { warn "[DRY-RUN] would deploy: $full_stack_name"; return 0; }
+    # Pass Environment only to templates that declare it: CloudFormation
+    # rejects overrides for undeclared parameters (vpc.yaml has none).
+    local overrides=()
+    grep -qE '^  Environment:' "$template_file" && overrides=(--parameter-overrides Environment="$environment")
     # --s3-bucket stages the template in S3; required over the 51,200-byte
     # direct-upload limit, harmless below it.
     aws cloudformation deploy \
@@ -76,7 +80,7 @@ deploy_cf_stack() {  # <name> <template> <env>
         --stack-name "$full_stack_name" \
         --s3-bucket "$BUCKET_NAME" \
         --s3-prefix "cf-templates" \
-        --parameter-overrides Environment="$environment" \
+        "${overrides[@]}" \
         --capabilities CAPABILITY_NAMED_IAM \
         --no-fail-on-empty-changeset \
         --region "$AWS_REGION" \
