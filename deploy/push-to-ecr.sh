@@ -1,31 +1,34 @@
 #!/bin/bash
+# Build a Docker image and push it to the ECR repository created by
+# ../cloudformation/ecr-repo.yaml (named <ProjectPrefix>-<ProjectName>-<Environment>).
+#
+# Usage: REPO_NAME=myapp-web ./push-to-ecr.sh
+#   REPO_NAME    required; <ProjectPrefix>-<ProjectName>, lowercase
+#   ENVIRONMENT  default dev  (the repo is $REPO_NAME-$ENVIRONMENT)
+#   AWS_REGION   default us-east-1
+#   DOCKERFILE   default Dockerfile.webapp
+set -euo pipefail
 
-# Exit on error
-set -e
+REPO_NAME="${REPO_NAME:-}"
+ENVIRONMENT="${ENVIRONMENT:-dev}"
+AWS_REGION="${AWS_REGION:-us-east-1}"
+DOCKERFILE="${DOCKERFILE:-Dockerfile.webapp}"
 
-# Hardcoded values - change these to match your setup
-REPO_NAME="APP_NAME_PLACEHOLDER  # e.g. myapp-web"
-ENVIRONMENT="dev"
-AWS_REGION="us-east-1"
+[[ -n "$REPO_NAME" ]] || { echo "ERROR: set REPO_NAME (e.g. myapp-web)" >&2; exit 2; }
+[[ "$REPO_NAME" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] \
+    || { echo "ERROR: REPO_NAME='$REPO_NAME' must be lowercase (ECR rule)" >&2; exit 2; }
+[[ -f "$DOCKERFILE" ]] || { echo "ERROR: $DOCKERFILE not found (set DOCKERFILE)" >&2; exit 2; }
 
-# Get AWS account ID
-AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)" \
+    || { echo "ERROR: failed to get AWS account ID. Log in to the AWS CLI first." >&2; exit 1; }
 
-if [ $? -ne 0 ]; then
-    echo "Error: Failed to get AWS account ID. Make sure you're logged in to AWS CLI"
-    exit 1
-fi
+REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+REPO_URI="$REGISTRY/$REPO_NAME-$ENVIRONMENT"
 
-# Full repository URI
-REPO_URI="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$REPO_NAME-$ENVIRONMENT"
+echo "=== Building and pushing $REPO_URI:latest ==="
+aws ecr get-login-password --region "$AWS_REGION" \
+    | docker login --username AWS --password-stdin "$REGISTRY"
+docker build -f "$DOCKERFILE" -t "$REPO_URI:latest" .
+docker push "$REPO_URI:latest"
 
-echo "=== Building and pushing Docker image ==="
-
-# Authenticate Docker to ECR
-aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com
-
-# Build and push with latest tag
-docker build -f Dockerfile.webapp -t $REPO_URI:latest .
-docker push $REPO_URI:latest
-
-echo "✅ Done! Image pushed to: $REPO_URI:l"
+echo "Done. Image pushed to: $REPO_URI:latest"

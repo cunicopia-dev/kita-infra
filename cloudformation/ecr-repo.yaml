@@ -9,15 +9,20 @@ Description: >
   first deploy with an empty repository.
 
 Parameters:
+  # ECR repository names must be lowercase. The other templates default the
+  # prefix to APP; this one cannot, so pass your lowercase prefix explicitly.
   ProjectPrefix:
     Type: String
-    Default: APP
-    AllowedPattern: '[a-zA-Z0-9-]+'
-    Description: Prefix for the repository name.
+    Default: app
+    AllowedPattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+    ConstraintDescription: lowercase letters, digits and single hyphens (ECR repository names must be lowercase).
+    Description: Prefix for the repository name. Lowercase.
   ProjectName:
     Type: String
     Default: myapp
-    Description: Short name for this workload. Must be unique per repository.
+    AllowedPattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+    ConstraintDescription: lowercase letters, digits and single hyphens (ECR repository names must be lowercase).
+    Description: Short name for this workload. Lowercase. Must be unique per repository.
   Environment:
     Type: String
     Default: dev
