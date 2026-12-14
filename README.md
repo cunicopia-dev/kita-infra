@@ -128,3 +128,10 @@ run, before any AWS call, if one is missing or a placeholder.
 `kita-infra` is one repo in the kita micro-SaaS framework. It pairs with
 the other kita repos (web, api, auth, db patterns, …) — infra first,
 everything else on top.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+If you build on kita-infra, keep the NOTICE with your copy.
+
+kita-infra is part of [kita](https://github.com/cunicopia-dev/kita), a kit of small parts for building micro-SaaS.
